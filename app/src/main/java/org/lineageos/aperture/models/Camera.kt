@@ -7,6 +7,7 @@ package org.lineageos.aperture.models
 
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraMetadata
+import android.media.MediaRecorder
 import android.os.Build
 import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.Camera2CameraInfo
@@ -98,24 +99,52 @@ class Camera private constructor(
         videoCapabilities.getSupportedQualities(it.dynamicRange)
     }
 
-    val supportedVideoQualities =
-        videoQualityForDynamicRanges.values.flatten().toSet().associateWith {
-            VideoQualityInfo(
-                it,
-                supportedVideoFrameRates.toMutableSet().apply {
-                    additionalVideoFrameRates[it].orEmpty().forEach { (frameRate, remove) ->
-                        if (remove) {
-                            remove(frameRate)
-                        } else {
-                            add(frameRate)
-                        }
-                    }
-                }.toSet(),
-                videoQualityForDynamicRanges.entries.filter { dynamicRangeToQualities ->
-                    dynamicRangeToQualities.value.contains(it)
-                }.map { dynamicRangeToQualities -> dynamicRangeToQualities.key }.toSet()
-            )
+    private val videoOutputSizes =
+        camera2CameraInfo.getCameraCharacteristic(
+            CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP
+        )?.getOutputSizes(MediaRecorder::class.java)?.toSet().orEmpty()
+
+    private fun isVideoQualitySupportedByHal(quality: Quality): Boolean {
+        // CameraX's supported qualities come from CamcorderProfile, which on some
+        // HALs advertises profiles (e.g. 1080p) that the sensor cannot actually
+        // produce. Check the stream configuration map to avoid requesting an
+        // unsupported size (MediaTek HAL then fails configureStreams with -22).
+        if (videoOutputSizes.isEmpty()) {
+            return true
         }
+
+        val (minWidth, minHeight) = when (quality) {
+            Quality.SD -> 640 to 480
+            Quality.HD -> 1280 to 720
+            Quality.FHD -> 1920 to 1080
+            Quality.QHD -> 2560 to 1440
+            Quality.UHD -> 3840 to 2160
+            else -> return true
+        }
+
+        return videoOutputSizes.any { it.width >= minWidth && it.height >= minHeight }
+    }
+
+    val supportedVideoQualities =
+        videoQualityForDynamicRanges.values.flatten().toSet()
+            .filter { isVideoQualitySupportedByHal(it) }
+            .associateWith {
+                VideoQualityInfo(
+                    it,
+                    supportedVideoFrameRates.toMutableSet().apply {
+                        additionalVideoFrameRates[it].orEmpty().forEach { (frameRate, remove) ->
+                            if (remove) {
+                                remove(frameRate)
+                            } else {
+                                add(frameRate)
+                            }
+                        }
+                    }.toSet(),
+                    videoQualityForDynamicRanges.entries.filter { dynamicRangeToQualities ->
+                        dynamicRangeToQualities.value.contains(it)
+                    }.map { dynamicRangeToQualities -> dynamicRangeToQualities.key }.toSet()
+                )
+            }
 
     val supportedVideoStabilizationModes = buildList {
         add(VideoStabilizationMode.OFF)
